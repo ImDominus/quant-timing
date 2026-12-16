@@ -60,6 +60,73 @@ cheapest way to keep that honest.
 
 `data/` and `results/` are regenerable and are not tracked.
 
+## Where this is going
+
+What exists today is the spine: data in, a simulator that models execution and
+financing honestly, grid searches split into development and validation, and a
+run directory that records how each result was produced. The parts below are
+deliberately not built yet. Each one names the bar that decides when it is
+done, because a backtest that cannot be checked against something is just a
+number.
+
+**1. A dashboard you can actually look at.** Results are CSVs and console
+tables right now, which is the wrong shape for reading equity curves. A
+localhost page serving a run directory: equity, drawdown and exposure per
+market and for the combined portfolio, plus a side-by-side comparison of two
+runs.
+*Done when* any run directory opens in a browser and renders those three
+series for all nine markets and the portfolio, and two runs can be diffed in
+one view.
+
+**2. Parity with a trusted reference.** The engine's correctness currently
+rests on its own unit checks. `vectorbt` and `backtrader` model the same
+mechanics and are the obvious things to check against, subject to whether the
+package mirror in the target environment carries them.
+*Done when* for a fixed signal and cost model the engine's trade list and
+equity curve match a reference engine on all nine markets within a stated
+tolerance, and every remaining difference is explained rather than tolerated.
+
+**3. Determinism and no-look-ahead as properties, not examples.** The existing
+checks assert specific cases. The pandas finding under Known issues shows how
+quietly a dependency can move a number.
+*Done when* identical inputs give byte-identical outputs across the supported
+numpy and pandas range, and a randomized test asserts that perturbing data
+after day t never changes any output on or before day t.
+
+**4. One strategy registry.** The target-weight builders still live inside the
+experiments that use them (`overlay`, `leverage`, `portfolio_control`), behind
+three different signatures. Signals, controls and experiments are already
+registered by name; strategies are the piece that is missing.
+*Done when* strategies are listed and selected by name, and the grid searches
+are expressed as a strategy name plus parameters.
+
+**5. Walk-forward selection.** Candidates are chosen on one fixed development
+window, which is a single draw. Rolling re-selection would make the reported
+validation figure genuinely out of sample.
+*Done when* selection runs on a rolling window and the reported result is
+assembled only from periods that were out of sample at the time of selection.
+
+**6. Parallel grid search.** The grids take one to two minutes each on one
+core and will not stay that small.
+*Done when* the slowest grid runs inside a stated wall-clock budget on four
+cores, with a measured speedup and results identical to the serial run.
+
+**7. A tolerance derived from the cost model.** See Known issues: the `1e-4` in
+`tests/test_portfolio.py` was fitted to one dataset and has 23% headroom.
+*Done when* the bound follows from the cost rate and the number of markets,
+holds on both real and synthetic data, and still fails when the
+sequential-execution artifact is genuinely wrong.
+
+**8. A cross-section, not just indices.** The natural extension is single-stock
+multi-factor work: value, momentum and quality over a survivorship-free
+universe with a conservative disclosure lag. Offline, that means extending the
+synthetic generator from nine independent series to a correlated cross-section
+with real factor structure, which is the harder half of the problem.
+*Done when* the generator produces a cross-section whose factor premia and
+correlation structure match stated targets, point-in-time correctness is
+tested, and the factor pipeline reports on the same dev/val split as the index
+work.
+
 ## What the simulator models
 
 - Signals are computed from data through day t's close and **executed on day t+1** (no look-ahead)
