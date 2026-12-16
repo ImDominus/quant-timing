@@ -1,8 +1,8 @@
-"""지수 일봉 데이터 다운로드 (Yahoo chart API 직접 호출, 추가 패키지 없음).
+"""Download daily index bars (direct Yahoo chart API calls, no extra packages).
 
-이미 받은 CSV가 있으면 재사용하고, 없을 때만 받는다.
-  python fetch_data.py            # 없는 시장만 다운로드
-  python fetch_data.py --refresh  # 전부 다시 받기
+A CSV that has already been downloaded is reused; only missing ones are fetched.
+  python fetch_data.py            # download only the markets that are missing
+  python fetch_data.py --refresh  # re-download everything
 """
 import argparse
 import json
@@ -16,8 +16,9 @@ import pandas as pd
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
-# 파일명: (티커, 표시명). "naver:" 접두어는 네이버 증권, 나머지는 Yahoo.
-# KOSPI200은 Yahoo에 이력이 없고 네이버는 2006-01-03부터 제공한다.
+# filename: (ticker, display name). A "naver:" prefix means Naver Finance,
+# everything else comes from Yahoo. Yahoo has no history for KOSPI200, and
+# Naver provides it from 2006-01-03 onwards.
 MARKETS = {
     "kospi200": ("naver:KPI200", "KOSPI200"),
     "sp500": ("^GSPC", "S&P500"),
@@ -30,7 +31,7 @@ MARKETS = {
     "asx200": ("^AXJO", "ASX200"),
 }
 
-START = datetime(1990, 1, 1, tzinfo=timezone.utc)  # 2000년 이전은 저장만, 탐색엔 미사용
+START = datetime(1990, 1, 1, tzinfo=timezone.utc)  # pre-2000 is stored but not searched over
 UA = "Mozilla/5.0"
 
 
@@ -88,15 +89,15 @@ def main() -> None:
     for key, (ticker, name) in MARKETS.items():
         path = DATA_DIR / f"{key}.csv"
         if path.exists() and not args.refresh:
-            print(f"[skip] {name}: {path.name} 있음")
+            print(f"[skip] {name}: {path.name} already present")
             continue
         for attempt in range(3):
             try:
                 df = fetch_one(ticker)
                 df.to_csv(path)
-                print(f"[ok]   {name}: {len(df)}행 {df.index[0].date()} ~ {df.index[-1].date()}")
+                print(f"[ok]   {name}: {len(df)} rows {df.index[0].date()} ~ {df.index[-1].date()}")
                 break
-            except Exception as e:  # 네트워크 오류는 재시도
+            except Exception as e:  # retry on network errors
                 print(f"[retry {attempt + 1}] {name}: {e}")
                 time.sleep(5)
         else:

@@ -1,13 +1,18 @@
-"""9개 시장을 한 계좌에서 운용하는 통합 포트폴리오 시뮬레이터.
+"""Combined portfolio simulator running all nine markets in one account.
 
-- 달력: 9개 시장 거래일의 합집합. 휴장 시장은 직전 종가로 평가하고 거래하지 않는다.
-- 신호: 합집합 기준 rebal_every일마다, t일까지의 모든 시장 종가로 계산.
-  각 시장 주문은 그 시장의 다음 거래일 체결가(시가, 불량이면 종가)로 체결.
-  (t일 미국 종가 → t+1일 아시아 시가 순서라 미래 정보는 들어가지 않는다)
-- 현금 하나를 공유: 양수면 cash_rate, 음수면 borrow_rate.
-- 시장별 목표 비중 = (1/N) × 시장 신호 비중 × 포트폴리오 스케일러.
-  스케일러는 control(i, equity_history, ctx) 가 t일 종가까지의 정보로 정한다.
-- 환율 미반영(모든 시장을 같은 통화로 간주).
+- Calendar: the union of the nine markets' trading days. A market that is
+  closed is marked at its last close and is not traded.
+- Signals: every rebal_every days on the union calendar, computed from every
+  market's close through day t. Each market's order executes at that market's
+  next trading day's execution price (the open, or the close when the open is
+  unreliable). Since day t's US close precedes day t+1's Asian open, no future
+  information leaks in.
+- A single cash balance is shared: it earns cash_rate while positive and costs
+  borrow_rate while negative.
+- Target weight per market = (1/N) * that market's signal weight * a portfolio
+  scaler, where control(i, equity_history, ctx) sets the scaler from
+  information available through day t's close.
+- No FX: every market is treated as being in the same currency.
 """
 from __future__ import annotations
 
@@ -24,8 +29,8 @@ from engine import BORROW_RATE, CASH_RATE, COST
 class Panel:
     dates: pd.DatetimeIndex
     keys: list
-    close: np.ndarray    # (T, N) 직전 종가로 채움
-    exec_px: np.ndarray  # (T, N) 그날 체결가, 휴장이면 nan
+    close: np.ndarray    # (T, N) forward-filled with the last close
+    exec_px: np.ndarray  # (T, N) that day's execution price, nan when closed
     trading: np.ndarray  # (T, N) bool
 
 
@@ -40,14 +45,15 @@ def build_panel(data: dict[str, pd.DataFrame]) -> Panel:
 
 
 def align(panel: Panel, series: dict[str, pd.Series]) -> np.ndarray:
-    """시장별 신호(그 시장 거래일 기준)를 합집합 달력에 맞춰 직전 값으로 채운다."""
+    """Forward-fill each market's signal, which is indexed on that market's own
+    trading days, onto the union calendar."""
     return pd.DataFrame({k: series[k] for k in panel.keys}).reindex(panel.dates).ffill().to_numpy()
 
 
 @dataclass
 class PortResult:
     equity: pd.Series
-    gross: pd.Series      # 일말 총 주식 노출 (자산 대비)
+    gross: pd.Series      # end-of-day gross equity exposure, as a share of equity
     turnover: float
 
 
@@ -60,7 +66,7 @@ def simulate_portfolio(panel: Panel, sig_w: np.ndarray, start: str, end: str,
     p0 = d.searchsorted(pd.Timestamp(start)) - 1
     p_end = d.searchsorted(pd.Timestamp(end), side="right") - 1
     if p0 < 0:
-        raise ValueError("start 이전 데이터 필요")
+        raise ValueError("need data before start")
     T, N = p_end - p0 + 1, len(panel.keys)
     close = panel.close[p0:p_end + 1]
     exec_px = panel.exec_px[p0:p_end + 1]
@@ -93,7 +99,8 @@ def simulate_portfolio(panel: Panel, sig_w: np.ndarray, start: str, end: str,
     for i in range(1, T):
         cash *= g_cash[i] if cash >= 0 else g_debt[i]
         ruined = False
-        # 오늘 거래하는 시장은 체결가로, 휴장 시장은 직전 종가로 평가
+        # Markets trading today are marked at their execution price; markets
+        # that are closed are marked at their last close.
         live = trading[i] & np.isfinite(exec_px[i])
         mark = np.where(live, exec_px[i], last_px)
         for m in range(N):
@@ -112,7 +119,7 @@ def simulate_portfolio(panel: Panel, sig_w: np.ndarray, start: str, end: str,
         last_px = close[i]
         eq = cash + shares @ last_px
         if ruined or eq <= 0:
-            break  # 파산: 이후 0
+            break  # bankrupt: zero from here on
         equity[i] = eq
         gross[i] = (shares @ last_px) / eq
         if i % rebal_every == offset:
@@ -122,9 +129,10 @@ def simulate_portfolio(panel: Panel, sig_w: np.ndarray, start: str, end: str,
     return PortResult(pd.Series(equity, dates), pd.Series(gross, dates), traded / years)
 
 
-# ----------------------------------------------------------------- 포트폴리오 제어 규칙
+# ------------------------------------------------- portfolio control rules
 def basket_returns(panel: Panel) -> np.ndarray:
-    """동일가중 무레버리지 바스켓 일간 수익률 (휴장 시장 0)."""
+    """Daily returns of the equally weighted, unlevered basket. A market that
+    is closed contributes zero."""
     c = panel.close
     r = np.zeros_like(c)
     r[1:] = c[1:] / c[:-1] - 1
@@ -139,7 +147,8 @@ def make_ctx(panel: Panel) -> dict:
 
 
 def ctl_voltarget(target: float, win: int = 60, cap: float = 1.0):
-    """바스켓 변동성이 목표보다 크면 전체를 줄인다 (늘리지는 않음, cap 이하)."""
+    """Scale the whole book down when basket volatility is above target. It
+    never scales up, and never above cap."""
     def f(gi, eq, ctx):
         v = ctx[f"bvol{win}"][gi]
         if not np.isfinite(v) or v <= 0:
@@ -149,8 +158,10 @@ def ctl_voltarget(target: float, win: int = 60, cap: float = 1.0):
 
 
 def ctl_drawdown(levels: tuple, lookback: int = 252):
-    """포트폴리오 자체의 최근 lookback일 고점 대비 낙폭 단계별로 스케일 축소.
-    levels: ((dd1, s1), (dd2, s2), ...) dd는 양수. 예: ((0.10, 0.5), (0.20, 0.25))"""
+    """Cut the scaler in steps as the portfolio's own drawdown from its high
+    over the last lookback days deepens.
+    levels: ((dd1, s1), (dd2, s2), ...) with dd positive,
+    for example ((0.10, 0.5), (0.20, 0.25))."""
     def f(gi, eq, ctx):
         e = eq[-lookback:]
         e = e[e > 0]

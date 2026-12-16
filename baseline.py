@@ -1,18 +1,24 @@
-"""기준 전략 재현: 고변동성 구간에서 주식 비중 확대.
+"""Baseline strategy: raise the equity weight in high-volatility regimes.
 
-평상시 주식 50%. 신호값(20일 변동성 or BB40 폭)이 임계값(상위 20%) 이상이면 75% 또는 100%.
-5거래일마다 신호 갱신, 리밸런싱 시작일 5가지(offset 0~4) 평균.
+The equity weight is 50% normally. When the signal (20-day volatility or
+40-day Bollinger width) is at or above its threshold (the top 20%), it goes to
+75% or 100%. Signals refresh every 5 trading days, and results are averaged
+over 5 rebalancing start days (offsets 0-4).
 
-임계값:
-  fixed     = 학습구간(2000~2014, 데이터 시작이 늦으면 그때부터) 분포의 80% 분위수 고정
-  expanding = t일까지의 모든 과거(2000~) 분포의 80% 분위수 (최소 3년치)
+Thresholds:
+  fixed     = the 80th percentile of the training period (2000-2014, or from
+              the start of the data when it begins later), held constant
+  expanding = the 80th percentile of everything through day t (from 2000),
+              with at least 3 years of history
 
-비교:
-  지수 100% 보유(초기 진입 비용 포함), 주식 50% 고정,
-  동일 평균 노출도 고정 비중(전략의 실현 평균 비중으로 같은 주기 리밸런싱) → Timing Alpha
+Comparisons:
+  holding the index at 100% (including the initial entry cost), a fixed 50%
+  equity weight, and a fixed weight at the same average exposure (rebalanced
+  on the same schedule at the strategy's realized average weight), which
+  gives timing alpha.
 
-  python baseline.py                # 체결가 auto (시가, 시가 불량 구간은 종가)
-  python baseline.py --exec close   # 전 시장 익일 종가 체결 (강건성 점검)
+  python baseline.py                # auto execution (open, close where the open is bad)
+  python baseline.py --exec close   # next-day close execution everywhere (robustness check)
 """
 import argparse
 from pathlib import Path
@@ -49,19 +55,19 @@ def run(exec_mode: str) -> None:
     OUT.mkdir(exist_ok=True)
     data = load_all(exec_mode)
     common_end = min(d.index[-1] for d in data.values())
-    print(f"공통 종료일: {common_end.date()}  체결가 모드: {exec_mode}")
+    print(f"common end date: {common_end.date()}  execution mode: {exec_mode}")
 
     for key, df in data.items():
         for seg, (s, e) in SEGMENTS.items():
             e = e or common_end
             m = (df.index >= s) & (df.index <= e)
             share = (df.loc[m, "exec_src"] == "open").mean()
-            print(f"  {key:10s} {seg}: 시가 체결 비율 {share:5.1%}")
+            print(f"  {key:10s} {seg}: share executed at the open {share:5.1%}")
 
     rows = []
     eq_store = {}  # (seg, strategy, offset) -> {market: equity}
     for key, df in data.items():
-        print(f"[{key}] 학습 시작 {max(df.index[0], pd.Timestamp(TRAIN[0])).date()}", flush=True)
+        print(f"[{key}] training starts {max(df.index[0], pd.Timestamp(TRAIN[0])).date()}", flush=True)
         close = df["Close"]
         strategies = {}
         for sname, f in SIGNALS.items():
@@ -99,7 +105,7 @@ def run(exec_mode: str) -> None:
     by_mkt = pd.DataFrame(rows)
     by_mkt.to_csv(OUT / f"baseline_by_market_{exec_mode}.csv", index=False)
 
-    # 글로벌 통합 포트폴리오 (시장 동일가중, 로컬통화)
+    # Combined global portfolio (markets equally weighted, local currency)
     port = {}
     for (seg, name, off), eqs in eq_store.items():
         port.setdefault((seg, name), []).append(metrics(combine_equal_weight(eqs)))
@@ -172,7 +178,7 @@ def print_summary(summ: pd.DataFrame) -> None:
                   "worst_mdd", "avg_exposure", "port_cagr", "port_mdd", "port_excess"]:
             s[c] = (s[c] * 100).round(2)
         s["avg_turnover"] = s["avg_turnover"].round(2)
-        print(f"\n===== {seg} (단위 %, 9개 시장 평균; port=동일가중 통합) =====")
+        print(f"\n===== {seg} (percent, averaged over 9 markets; port = equal-weight combined) =====")
         print(s.to_string(index=False))
 
 

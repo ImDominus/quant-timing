@@ -1,5 +1,6 @@
-"""데이터 품질 점검: 시가 신뢰성, 결측, 거래량 커버리지를 시장·기간별로 본다.
-결과: results/data_quality.csv
+"""Data quality check: open-price reliability, gaps and volume coverage, by
+market and period.
+Output: results/data_quality.csv
 """
 from pathlib import Path
 
@@ -40,21 +41,22 @@ def main() -> None:
     q = pd.DataFrame(rows)
     q.to_csv(OUT / "data_quality.csv", index=False)
 
-    # 시장별 요약: 시가가 의심스러운 연도(시가=종가 or 시가=전일종가 비율 > 20%)
+    # Per-market summary: years where the open looks unreliable
+    # (open==close or open==prev_close in more than 20% of days)
     pd.set_option("display.width", 200)
     for key in MARKETS:
         d = q[q["market"] == key]
         bad = d[(d["open_eq_close"] > 0.2) | (d["open_eq_prevclose"] > 0.2) | (d["open_nan_or_0"] > 0)]
         novol = d[d["vol_zero_or_nan"] > 0.5]["year"].tolist()
-        print(f"\n[{key}] {d['year'].min()}~{d['year'].max()}, 행 {d['rows'].sum()}, "
-              f"종가결측 {d['close_nan'].sum()}, 최대 일변동 {d['max_abs_ret'].max():.3f}")
-        print(f"  거래량 대부분 없음(>50%) 연도: {novol if novol else '없음'}")
+        print(f"\n[{key}] {d['year'].min()}~{d['year'].max()}, rows {d['rows'].sum()}, "
+              f"close gaps {d['close_nan'].sum()}, max daily move {d['max_abs_ret'].max():.3f}")
+        print(f"  years with volume mostly missing (>50%): {novol if novol else 'none'}")
         if len(bad):
-            print("  시가 의심 연도:")
+            print("  years with a suspect open:")
             print(bad[["year", "open_nan_or_0", "open_eq_close", "open_eq_prevclose", "high_eq_low"]]
                   .to_string(index=False))
         else:
-            print("  시가 의심 연도: 없음")
+            print("  years with a suspect open: none")
 
 
 if __name__ == "__main__":

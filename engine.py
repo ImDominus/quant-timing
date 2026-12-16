@@ -1,13 +1,15 @@
-"""주식·현금 비중 조절 백테스트 엔진.
+"""Backtest engine for shifting allocation between equities and cash.
 
-규칙 (인수인계 문서 10절):
-- 신호는 t일 종가까지의 데이터로 계산, t+1일 체결가로 체결
-  (체결가 = 시가. 단 시가를 믿을 수 없는 시장·연도는 t+1일 종가로 보수적 대체)
-- 리밸런싱 사이에는 주식 수량 유지 (비중은 시장 움직임대로 표류)
-- 거래비용 편도 0.1%, 초기 진입 비용 포함
-- 현금 연 3%, 달력일 기준 복리
-- 무차입: 주식 비중 0~100%
-- 자산곡선은 진입 전날 종가 시점의 1.0부터 시작 (MDD에 초기 1.0 포함)
+Rules (section 10 of the handover document):
+- Signals are computed from data through day t's close and executed at day
+  t+1's execution price (the open; for markets and years where the open cannot
+  be trusted, it conservatively falls back to day t+1's close)
+- Share counts are held between rebalances, so weights drift with the market
+- Transaction cost of 0.1% one way, including the initial entry
+- Cash earns 3% a year, compounded on calendar days
+- No leverage: equity weight stays within 0-100%
+- The equity curve starts at 1.0 on the close before entry, so the initial 1.0
+  is included in the drawdown calculation
 """
 from __future__ import annotations
 
@@ -20,18 +22,20 @@ import pandas as pd
 from fetch_data import DATA_DIR, MARKETS
 
 CASH_RATE = 0.03
-BORROW_RATE = 0.05  # 차입금리 (문서 6.5절 가정)
+BORROW_RATE = 0.05  # borrowing rate (assumption from section 6.5)
 COST = 0.001
 TRADING_DAYS = 252
-# 시가 의심 판정: 그 해 시가=전일종가 또는 시가=종가 비율이 이 값을 넘으면 그 해는 종가 체결
+# Unreliable-open test: if the share of open==prev_close or open==close in a
+# year exceeds this, that whole year executes at the close instead.
 BAD_OPEN_RATIO = 0.2
 
 
-# ----------------------------------------------------------------- 데이터
+# ------------------------------------------------------------------- data
 def load_market(key: str, exec_mode: str = "auto") -> pd.DataFrame:
-    """OHLCV + Exec(t일에 체결할 때 쓰는 가격) + exec_src 컬럼.
+    """OHLCV plus Exec (the price used to execute on day t) and exec_src.
 
-    exec_mode: "auto" = 시가 신뢰 가능하면 시가, 아니면 종가 / "close" = 항상 종가
+    exec_mode: "auto" uses the open where it can be trusted and the close
+    otherwise; "close" always uses the close.
     """
     df = pd.read_csv(DATA_DIR / f"{key}.csv", index_col=0, parse_dates=True)
     df = df[df["Close"].notna() & (df["Close"] > 0)].copy()
@@ -57,9 +61,10 @@ def load_all(exec_mode: str = "auto") -> dict[str, pd.DataFrame]:
     return {k: load_market(k, exec_mode) for k in MARKETS}
 
 
-# ----------------------------------------------------------------- 팩터
+# ----------------------------------------------------------------- factors
 def vol_n(close: pd.Series, n: int = 20) -> pd.Series:
-    """n일 실현 변동성 (일간 로그수익률 표준편차, 연율화). t일 값은 t일 종가까지만 사용."""
+    """Realized volatility over n days (stdev of daily log returns,
+    annualized). The value on day t uses data through day t's close only."""
     lr = np.log(close).diff()
     return lr.rolling(n, min_periods=n).std() * np.sqrt(TRADING_DAYS)
 
@@ -70,12 +75,12 @@ def bb_width(close: pd.Series, n: int = 40, k: float = 2.0) -> pd.Series:
     return (2 * k * sd) / ma
 
 
-# ----------------------------------------------------------------- 시뮬레이터
+# --------------------------------------------------------------- simulator
 @dataclass
 class SimResult:
-    equity: pd.Series      # 진입 전날 1.0 포함
-    exposure: pd.Series    # 일말 주식 비중
-    turnover: float        # 연간 회전율 (매매대금/자산 합 ÷ 연수)
+    equity: pd.Series      # includes the 1.0 on the day before entry
+    exposure: pd.Series    # end-of-day equity weight
+    turnover: float        # annual turnover (traded value / equity, per year)
     n_trades: int
 
 
@@ -83,19 +88,24 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
              rebal_every: int = 5, offset: int = 0,
              cost: float = COST, cash_rate: float = CASH_RATE,
              max_weight: float = 1.0, borrow_rate: float = BORROW_RATE) -> SimResult:
-    """target: 날짜별 목표 주식 비중(t일 종가 기준 신호). 신호일에만 읽는다.
+    """target: the desired equity weight per date, signalled on day t's close.
+    It is only read on signal days.
 
-    p0 = start 이전 마지막 거래일. p0 종가 시점 자산 1.0(전액 현금), p0 신호로 p0+1일 진입.
-    이후 i>0 이고 i % rebal_every == offset 인 날(i는 p0부터의 거래일 순번)이 신호일.
+    p0 is the last trading day before start. Equity is 1.0 (all cash) as of
+    p0's close, and p0's signal is executed on day p0+1. After that, a day is a
+    signal day when i > 0 and i % rebal_every == offset, where i counts trading
+    days from p0.
 
-    max_weight > 1 이면 차입 허용: 현금이 음수인 동안 borrow_rate로 이자가 붙는다.
-    리밸런싱 사이엔 수량 유지라 하락 시 실제 레버리지는 목표보다 커진다(증거금 계좌와 동일).
-    자산이 0 이하가 되면 파산으로 보고 이후 0으로 고정한다.
+    With max_weight > 1, borrowing is allowed: while cash is negative it
+    accrues interest at borrow_rate. Share counts are held between rebalances,
+    so a drawdown pushes realized leverage above target, exactly as in a margin
+    account. Once equity reaches zero the account is treated as bankrupt and
+    stays at zero.
     """
     idx = df.index
     p0 = idx.searchsorted(pd.Timestamp(start)) - 1
     if p0 < 0:
-        raise ValueError("start 이전 데이터가 필요하다 (신호 계산용)")
+        raise ValueError("need data before start (to compute signals)")
     p_end = idx.searchsorted(pd.Timestamp(end), side="right") - 1
     sl = slice(p0, p_end + 1)
     dates = idx[sl]
@@ -114,7 +124,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
     equity[0], expo[0] = 1.0, 0.0
     traded_value = 0.0
     n_trades = 0
-    pending = tgt[0] if np.isfinite(tgt[0]) else np.nan  # p0 신호 → 다음 날 체결
+    pending = tgt[0] if np.isfinite(tgt[0]) else np.nan  # p0 signal, executed next day
 
     for i in range(1, n):
         cash *= cash_growth[i] if cash >= 0 else debt_growth[i]
@@ -122,7 +132,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
             px = px_exec[i]
             value = shares * px + cash
             if value <= 0:
-                break  # 파산
+                break  # bankrupt
             w = min(max(pending, 0.0), max_weight)
             delta = w * value / px - shares
             if w <= 1.0 and delta > 0 and cash < delta * px * (1 + cost):
@@ -136,7 +146,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
             pending = np.nan
         eq = shares * close[i] + cash
         if eq <= 0:
-            break  # 파산: 이후 equity/expo는 0
+            break  # bankrupt: equity and exposure stay 0 from here
         equity[i] = eq
         expo[i] = shares * close[i] / eq
         if i % rebal_every == offset and np.isfinite(tgt[i]):
@@ -147,7 +157,7 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
                      traded_value / years if years > 0 else np.nan, n_trades)
 
 
-# ----------------------------------------------------------------- 지표
+# ----------------------------------------------------------------- metrics
 def metrics(eq: pd.Series, cash_rate: float = CASH_RATE) -> dict:
     years = (eq.index[-1] - eq.index[0]).days / 365.25
     cagr = eq.iloc[-1] ** (1 / years) - 1
@@ -160,8 +170,9 @@ def metrics(eq: pd.Series, cash_rate: float = CASH_RATE) -> dict:
 
 
 def combine_equal_weight(equities: dict[str, pd.Series]) -> pd.Series:
-    """시장별 자산곡선을 일별 동일가중 리밸런싱 포트폴리오로 합친다.
-    로컬통화 수익률 그대로 사용(환율 미반영). 휴장일은 수익률 0."""
+    """Combine per-market equity curves into a portfolio rebalanced to equal
+    weights daily. Local-currency returns are used as is (no FX), and market
+    holidays count as a zero return."""
     rets = pd.DataFrame({k: v.pct_change() for k, v in equities.items()})
     rets = rets.iloc[1:].fillna(0.0)
     port = (1 + rets.mean(axis=1)).cumprod()

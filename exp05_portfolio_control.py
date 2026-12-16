@@ -1,19 +1,22 @@
-"""실험 5: 단일 계좌 통합 포트폴리오 + 포트폴리오 수준 MDD 제어.
+"""Experiment 5: combined single-account portfolio with portfolio-level drawdown control.
 
-시장 규칙 (시장별 신호 비중, 포트폴리오에서는 1/9씩)
-  idx            : 1.0 (벤치마크: 9개 지수 동일가중, 5일 리밸런싱)
-  const_1.5      : 상시 1.5배
-  vt_1.0_H       : 평상시 1.0, 고변동성 H
-  vtup_1.0_H     : 고변동성이면서 종가 > SMA200일 때만 H (하락장 속 고변동성엔 1.0)
-  vt_1.2_2.0_tr  : 평상시 1.2, 고변동성 2.0, SMA200 아래이고 고변동성 아니면 1.0
+Market rules (the per-market signal weight; each is 1/9 of the portfolio)
+  idx            : 1.0 (benchmark: the nine indices equally weighted, rebalanced every 5 days)
+  const_1.5      : 1.5 times at all times
+  vt_1.0_H       : 1.0 normally, H at high volatility
+  vtup_1.0_H     : H only when volatility is high and the close is above SMA200
+                   (1.0 for high volatility inside a downtrend)
+  vt_1.2_2.0_tr  : 1.2 normally, 2.0 at high volatility, 1.0 below SMA200 when volatility is not high
 
-포트폴리오 제어 (t일 종가까지 정보로 전체 스케일 결정)
-  none / vol{20,60}_{12,15,20}: 바스켓 변동성 목표 / dd_A,B,C: 최근 1년 고점 대비 낙폭 단계 축소 / combo
+Portfolio control (the overall scale, set from information through day t’s close)
+  none / vol{20,60}_{12,15,20}: basket volatility target / dd_A,B,C: step down by
+  drawdown from the 1-year high / combo
 
-구간
-  stress 2008~2014 : 금융위기 포함. 변동성 임계값 학습구간(2000~2014)과 겹치므로 참고용
-  dev    2015~2021 : 후보 선정
-  val    2022~2026.11 : 보고용
+Periods
+  stress 2008-2014 : includes the financial crisis. It overlaps the volatility threshold
+                     training window (2000-2014), so it is for reference only
+  dev    2015-2021 : candidate selection
+  val    2022-2026.11 : reporting only
 """
 import time
 from pathlib import Path
@@ -76,7 +79,7 @@ def main() -> None:
     rules = {k: align(panel, v) for k, v in market_rules(data).items()}
     ctls = controls()
     jobs = [("idx", "none")] + [(r, c) for r in rules if r != "idx" for c in ctls]
-    print(f"조합 {len(jobs)}개 × 구간 {len(SEGS)} × offset {len(OFFSETS)}", flush=True)
+    print(f"{len(jobs)} combinations x {len(SEGS)} periods x {len(OFFSETS)} offsets", flush=True)
 
     rows, t0 = [], time.time()
     for j, (rname, cname) in enumerate(jobs):
@@ -129,22 +132,22 @@ def report(w: pd.DataFrame) -> None:
         return x
 
     idx = w[w.rule == "idx"].iloc[0]
-    print("\n벤치마크(9개 지수 동일가중) CAGR / 최악 MDD:")
+    print("\nbenchmark (nine indices, equally weighted) CAGR / worst drawdown:")
     for seg in SEGS:
         print(f"  {seg}: {idx[f'cagr_{seg}']*100:.2f}% / {idx[f'mdd_worst_{seg}']*100:.1f}%")
 
-    print("\n===== 제어 없음 (시장 규칙만) =====")
+    print("\n===== no control (market rules only) =====")
     print(f(w[w.control == "none"][cols]).to_string(index=False))
 
-    print("\n===== 개발 구간 초과수익 상위 20 =====")
+    print("\n===== top 20 by development-period excess =====")
     print(f(w[w.rule != "idx"].sort_values("excess_dev", ascending=False)[cols].head(20)).to_string(index=False))
 
-    print("\n===== MDD 제한별 선정 (dev 최악 offset MDD 충족 + dev 초과 최대) → stress / val =====")
+    print("\n===== selection per drawdown limit (dev worst-offset MDD passes, highest dev excess) -> stress / val =====")
     out = []
     for lim in MDD_LIMITS:
         ok = w[(w.rule != "idx") & (w.mdd_worst_dev >= -lim)]
         if ok.empty:
-            out.append({"limit": f"{int(lim*100)}%", "pick": "(없음)"})
+            out.append({"limit": f"{int(lim*100)}%", "pick": "(none)"})
             continue
         p = ok.sort_values("excess_dev", ascending=False).iloc[0]
         out.append({"limit": f"{int(lim*100)}%", "pick": f"{p.rule} | {p.control}",

@@ -1,12 +1,15 @@
-"""실험 2-B: 기본 비중 상향 + 하락 회피 오버레이.
+"""Experiment 2-B: raise the base weight and overlay a drawdown-avoidance filter.
 
-기본 비중 base ∈ {0.5, 0.7, 0.9, 1.0}
-고변동성(vol20 ≥ 학습구간 80% 분위수) → 1.0 (반등 포착, 기존 기준 전략의 핵심)
-하락 추세(down) → low (추세 필터: 종가 < SMA100/200, 또는 252일 수익률 < 0)
-우선순위: vol = 고변동성이면 하락 추세여도 1.0 / trend = 하락 추세면 고변동성이어도 low
+base weight in {0.5, 0.7, 0.9, 1.0}
+high volatility (vol20 >= the training period’s 80th percentile) -> 1.0, to catch the
+rebound, which is the core of the baseline strategy
+downtrend -> low (trend filter: close < SMA100/200, or the 252-day return < 0)
+priority: vol = high volatility wins even in a downtrend; trend = a downtrend wins
+even at high volatility
 
-후보 선정은 개발 구간(2015~2021) 성과로만, 검증 구간(2022~)은 보고만 한다.
-다중검정: 그리드 전체 후보 수를 함께 출력한다.
+Candidates are selected on the development period (2015-2021) only; the validation
+period (2022-) is reported but never selected on.
+Multiple testing: the total number of candidates in the grid is printed alongside.
 """
 import itertools
 from pathlib import Path
@@ -44,7 +47,7 @@ def grid():
         if filt != "none" and low >= base:
             continue
         if not uv and pri == "trend":
-            continue  # 변동성 신호 없으면 우선순위 무의미
+            continue  # priority is meaningless without a volatility signal
         name = f"b{int(base*100)}_{'v' if uv else 'nov'}_{filt}"
         if filt != "none":
             name += f"_lo{int(low*100)}_{pri}"
@@ -67,7 +70,7 @@ def main() -> None:
     data = load_all("auto")
     common_end = min(d.index[-1] for d in data.values())
     configs = list(grid())
-    print(f"후보 수: {len(configs)}", flush=True)
+    print(f"candidates: {len(configs)}", flush=True)
 
     rows, port_eq = [], {}
     for key, df in data.items():
@@ -94,7 +97,7 @@ def main() -> None:
                              "mdd": np.min([m["mdd"] for m in ms]),
                              "index_cagr": bh_m["cagr"], "index_mdd": bh_m["mdd"],
                              "avg_exposure": np.mean(ex)})
-        print(f"  {key} 완료", flush=True)
+        print(f"  {key} done", flush=True)
 
     d = pd.DataFrame(rows)
     d["excess"] = d["cagr"] - d["index_cagr"]
@@ -125,12 +128,12 @@ def main() -> None:
             "avg_excess_val", "n_pos_val", "n_4pp_val", "avg_mdd_val", "worst_mdd_val",
             "n_mdd30_val", "avg_expo_val", "port_excess_val", "port_mdd_val"]
     pd.set_option("display.width", 250)
-    print("\n===== 개발 구간 초과수익 상위 15 (선정은 dev만, val은 보고용) =====")
+    print("\n===== top 15 by development-period excess (selection uses dev only; val is reported) =====")
     print(show[cols].head(15).to_string())
-    print("\n===== 참고: 변동성만 쓰는 기본비중 변형 =====")
+    print("\n===== reference: base-weight variants using volatility only =====")
     ref = [i for i in show.index if "_none" in i]
     print(show.loc[ref, cols].to_string())
-    print("\n===== 참고: 검증 구간 상위 5 (사후 확인용, 선정에 쓰면 안 됨) =====")
+    print("\n===== reference: top 5 in the validation period (after the fact; must not drive selection) =====")
     print(show.sort_values("avg_excess_val", ascending=False)[cols].head(5).to_string())
 
 

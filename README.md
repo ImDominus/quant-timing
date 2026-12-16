@@ -92,6 +92,21 @@ tolerance was **fitted to one S&P500 dataset and has only 23% headroom**, so a
 modest increase in turnover breaks it. It should be a bound derived from the
 cost rate, not a constant tuned to one dataset.
 
+**Results are not identical across pandas versions.**
+
+`requirements.txt` allows `pandas>=2.2`, but pandas 3.0 removed the implicit
+`fill_method="pad"` from `Series.pct_change()`. `check_data.py` calls it on raw
+closes, which contain gaps, so `max_abs_ret` changes for any market-year with a
+missing close: on pandas 2.2.2 a gap produces one large multi-day return, while
+on pandas 3.1.2 it is NaN and drops out. Measured across the nine markets,
+5 of 230 market-years differ (for example nikkei225 2001: 0.075 vs 0.066), and
+all 5 are years with missing closes. Everything else differs only at float
+epsilon (under 1e-15), so the engine and the strategy results are unaffected.
+
+The pandas 3 behaviour is the correct one here - the old number was a multi-day
+return reported as a daily move - but the pipeline should pin this rather than
+inherit it from whichever pandas is installed.
+
 ## License
 
 MIT. All code in this repository was written by me; no third-party code is

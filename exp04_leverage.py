@@ -1,15 +1,19 @@
-"""실험 4: 레버리지 허용 — MDD를 내주고 CAGR을 살 수 있는가.
+"""Experiment 4: allowing leverage - can drawdown be traded for CAGR?
 
-후보
-  const_L     : 상시 L배 (5일마다 L로 리밸런싱). 타이밍 없는 순수 레버리지 기준선
-  vt_B_H      : 평상시 B배, 고변동성(vol20 ≥ 학습구간 80% 분위수)이면 H배
-  vt_B_H_trL  : 위 + 하락추세(종가<SMA200)이고 고변동성 아니면 L배로 축소
+Candidates
+  const_L     : L times at all times (rebalanced to L every 5 days). The pure-leverage
+                baseline, with no timing
+  vt_B_H      : B times normally, H times at high volatility
+                (vol20 >= the training period’s 80th percentile)
+  vt_B_H_trL  : the above, cut to L in a downtrend (close < SMA200) when volatility is not high
 
-차입금리: 5% (문서 가정, 증권사 신용 수준) / 3.5% (선물 내재 조달비용 근사)
-Timing Alpha: 같은 평균 노출의 상시 레버리지 대비 CAGR 차이
+Borrowing rate: 5% (the document’s assumption, retail margin level) and 3.5%
+(an approximation of futures-implied funding)
+Timing alpha: the CAGR difference against constant leverage at the same average exposure
 
-선정 규칙: 개발 구간(2015~2021)에서 MDD 제한(시장별 최악 offset MDD)을
-9개 중 8개 이상 시장이 지키는 후보 중 평균 초과 CAGR 최대 → 그 후보의 검증 구간 성과 보고.
+Selection rule: among candidates where at least 8 of the 9 markets respect the drawdown
+limit (each market’s worst-offset drawdown) in the development period (2015-2021), take
+the highest average excess CAGR, then report that candidate’s validation-period result.
 """
 import itertools
 from pathlib import Path
@@ -54,7 +58,7 @@ def main() -> None:
     data = load_all("auto")
     common_end = min(d.index[-1] for d in data.values())
     cfgs = list(configs())
-    print(f"후보 {len(cfgs)}개 × 차입금리 {len(RATES)}개", flush=True)
+    print(f"{len(cfgs)} candidates x {len(RATES)} borrowing rates", flush=True)
 
     rows, port_eq = [], {}
     for key, df in data.items():
@@ -92,7 +96,7 @@ def main() -> None:
                                  "index_cagr": bh_m["cagr"], "index_mdd": bh_m["mdd"],
                                  "avg_exposure": np.mean(ex),
                                  "timing_alpha": np.mean(alpha) if alpha else np.nan})
-        print(f"  {key} 완료", flush=True)
+        print(f"  {key} done", flush=True)
 
     d = pd.DataFrame(rows)
     d["excess"] = d["cagr"] - d["index_cagr"]
@@ -129,20 +133,20 @@ def report(s: pd.DataFrame) -> None:
     cols = ["strategy", "avg_excess", "n_pos", "n_4pp", "avg_alpha", "avg_mdd", "worst_mdd",
             "n_mdd30", "n_mdd40", "avg_sharpe", "avg_expo", "port_excess", "port_mdd"]
     for rate in RATES:
-        print(f"\n################ 차입금리 {rate*100:.1f}% ################")
+        print(f"\n################ borrowing rate {rate*100:.1f}% ################")
         for seg in SEGMENTS:
             g = s[(s.segment == seg) & (s.borrow == rate)]
-            print(f"\n--- {seg}: 상시 레버리지 기준선 ---")
+            print(f"\n--- {seg}: constant-leverage baseline ---")
             print(fmt(g[g.strategy.str.startswith("const")])[cols].to_string(index=False))
-        # MDD 제한별 dev 선정 → val
+        # dev selection per drawdown limit -> val
         dev = s[(s.segment == "dev") & (s.borrow == rate)].set_index("strategy")
         val = s[(s.segment == "val") & (s.borrow == rate)].set_index("strategy")
-        print(f"\n--- MDD 제한별: dev에서 8개 시장 이상 충족 + 평균 초과 최대 → val 성과 ---")
+        print(f"\n--- per drawdown limit: 8+ markets pass in dev, highest average excess -> val ---")
         out = []
         for lim in MDD_LIMITS:
             ok = dev[dev[f"n_mdd{int(lim*100)}"] >= 8]
             if ok.empty:
-                out.append({"mdd_limit": f"{int(lim*100)}%", "pick": "(없음)"})
+                out.append({"mdd_limit": f"{int(lim*100)}%", "pick": "(none)"})
                 continue
             pick = ok["avg_excess"].idxmax()
             v, dv = val.loc[pick], dev.loc[pick]
@@ -154,7 +158,7 @@ def report(s: pd.DataFrame) -> None:
                         f"val_n_mdd{int(lim*100)}": v[f"n_mdd{int(lim*100)}"],
                         "val_port_excess": round(v.port_excess * 100, 2), "val_port_mdd": round(v.port_mdd * 100, 1)})
         print(pd.DataFrame(out).to_string(index=False))
-        print("\n--- dev 타이밍알파 상위 8 (vt 계열) ---")
+        print("\n--- top 8 by dev timing alpha (vt family) ---")
         vt = dev[~dev.index.str.startswith("const")].sort_values("avg_alpha", ascending=False).head(8)
         both = vt[["avg_excess", "avg_alpha", "worst_mdd"]].join(
             val[["avg_excess", "avg_alpha", "n_pos", "n_4pp", "worst_mdd", "port_excess", "port_mdd"]],
