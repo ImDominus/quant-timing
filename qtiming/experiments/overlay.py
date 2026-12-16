@@ -12,32 +12,24 @@ period (2022-) is reported but never selected on.
 Multiple testing: the total number of candidates in the grid is printed alongside.
 """
 import itertools
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from baseline import SEGMENTS, TRAIN, threshold
-from engine import combine_equal_weight, load_all, metrics, simulate, vol_n
+from . import register
+from ..config import DEFAULT
+from ..data import load_all
+from ..engine import combine_equal_weight, metrics, simulate
+from ..signals import downtrend, threshold, vol_n
 
-OUT = Path(__file__).resolve().parent / "results"
-OFFSETS = range(5)
+CFG = DEFAULT
+SEGMENTS = CFG.periods.segments
+OFFSETS = range(len(CFG.offsets))
 BASES = (0.5, 0.7, 0.9, 1.0)
 FILTERS = ("none", "sma100", "sma200", "mom252")
 LOWS = (0.0, 0.3, 0.5)
 PRIORITY = ("vol", "trend")
 USE_VOL = (True, False)
-
-
-def downtrend(close: pd.Series, kind: str) -> pd.Series:
-    if kind == "none":
-        return pd.Series(False, close.index)
-    if kind.startswith("sma"):
-        n = int(kind[3:])
-        return close < close.rolling(n, min_periods=n).mean()
-    if kind == "mom252":
-        return close / close.shift(252) - 1 < 0
-    raise ValueError(kind)
 
 
 def grid():
@@ -65,8 +57,12 @@ def target(close, hi, cfg):
     return pd.Series(w, close.index)
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
+@register(
+    "overlay",
+    "Grid over base weights 50-100% with trend filters layered on (no leverage).",
+    slow=True,
+)
+def main(run) -> None:
     data = load_all("auto")
     common_end = min(d.index[-1] for d in data.values())
     configs = list(grid())
@@ -101,7 +97,7 @@ def main() -> None:
 
     d = pd.DataFrame(rows)
     d["excess"] = d["cagr"] - d["index_cagr"]
-    d.to_csv(OUT / "exp03_by_market.csv", index=False)
+    run.save(d, "exp03_by_market")
 
     port = {(seg, n): metrics(combine_equal_weight(eqs)) for (seg, n, _), eqs in port_eq.items()}
     summ = (d.groupby(["segment", "strategy"])
@@ -119,7 +115,7 @@ def main() -> None:
     wide = summ.pivot(index="strategy", columns="segment")
     wide.columns = [f"{a}_{b}" for a, b in wide.columns]
     wide = wide.sort_values("avg_excess_dev", ascending=False)
-    wide.to_csv(OUT / "exp03_summary.csv")
+    run.save(wide, "exp03_summary", index=True)
 
     pct = [c for c in wide.columns if any(k in c for k in ("excess", "mdd", "expo")) and not c.startswith("n_")]
     show = wide.copy()
@@ -136,6 +132,3 @@ def main() -> None:
     print("\n===== reference: top 5 in the validation period (after the fact; must not drive selection) =====")
     print(show.sort_values("avg_excess_val", ascending=False)[cols].head(5).to_string())
 
-
-if __name__ == "__main__":
-    main()

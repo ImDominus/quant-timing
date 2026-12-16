@@ -17,42 +17,37 @@ Comparisons:
   on the same schedule at the strategy's realized average weight), which
   gives timing alpha.
 
-  python baseline.py                # auto execution (open, close where the open is bad)
-  python baseline.py --exec close   # next-day close execution everywhere (robustness check)
+  python -m qtiming run baseline                # auto execution (open, close where the open is bad)
+  python -m qtiming run baseline --exec close   # next-day close execution everywhere (robustness check)
 """
-import argparse
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-from engine import (bb_width, combine_equal_weight, load_all, metrics, simulate,
-                    vol_n)
-from fetch_data import MARKETS
+from . import register
+from ..config import DEFAULT
+from ..data import load_all
+from ..engine import combine_equal_weight, metrics, simulate
+from ..signals import SIGNALS, threshold
 
-OUT = Path(__file__).resolve().parent / "results"
-TRAIN = ("2000-01-01", "2014-12-31")
-SEGMENTS = {"dev": ("2015-01-01", "2021-12-31"), "val": ("2022-01-01", None)}
-OFFSETS = range(5)
-REBAL = 5
-Q = 0.8
-MDD_LIMITS = (0.20, 0.25, 0.30, 0.40)
+CFG = DEFAULT
+TRAIN = CFG.periods.train
+SEGMENTS = CFG.periods.segments
+OFFSETS = range(len(CFG.offsets))
+REBAL = CFG.rebalance_every
+MDD_LIMITS = CFG.mdd_limits
 
-SIGNALS = {"vol20": lambda c: vol_n(c, 20), "bb40": lambda c: bb_width(c, 40)}
 HIGH_W = (0.75, 1.0)
 BASE_W = 0.5
 
 
-def threshold(sig: pd.Series, mode: str) -> pd.Series:
-    s = sig[sig.index >= TRAIN[0]]
-    if mode == "fixed":
-        thr = s[s.index <= TRAIN[1]].quantile(Q)
-        return pd.Series(thr, index=sig.index)
-    return s.expanding(min_periods=750).quantile(Q).reindex(sig.index)
-
-
-def run(exec_mode: str) -> None:
-    OUT.mkdir(exist_ok=True)
+@register(
+    "baseline",
+    "Baseline: 50% equity, raised to 75% or 100% in high-volatility regimes.",
+    params={"exec_mode": dict(flags=["--exec"], default="auto",
+                              choices=["auto", "close"],
+                              help="execution price: auto (open where trusted) or close")},
+)
+def main(run, exec_mode: str = "auto") -> None:
     data = load_all(exec_mode)
     common_end = min(d.index[-1] for d in data.values())
     print(f"common end date: {common_end.date()}  execution mode: {exec_mode}")
@@ -103,7 +98,7 @@ def run(exec_mode: str) -> None:
                 rows.append(_row(key, seg, name, res, bh_m, alpha_ref))
 
     by_mkt = pd.DataFrame(rows)
-    by_mkt.to_csv(OUT / f"baseline_by_market_{exec_mode}.csv", index=False)
+    run.save(by_mkt, f"baseline_by_market_{exec_mode}")
 
     # Combined global portfolio (markets equally weighted, local currency)
     port = {}
@@ -118,7 +113,7 @@ def run(exec_mode: str) -> None:
     summ = summarize(by_mkt).merge(port_df, on=["segment", "strategy"], how="left")
     bh_port = port_df[port_df["strategy"] == "index_100"].set_index("segment")["port_cagr"]
     summ["port_excess"] = summ["port_cagr"] - summ["segment"].map(bh_port)
-    summ.to_csv(OUT / f"baseline_summary_{exec_mode}.csv", index=False)
+    run.save(summ, f"baseline_summary_{exec_mode}")
     print_summary(summ)
 
 
@@ -180,9 +175,3 @@ def print_summary(summ: pd.DataFrame) -> None:
         s["avg_turnover"] = s["avg_turnover"].round(2)
         print(f"\n===== {seg} (percent, averaged over 9 markets; port = equal-weight combined) =====")
         print(s.to_string(index=False))
-
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--exec", dest="exec_mode", default="auto", choices=["auto", "close"])
-    run(ap.parse_args().exec_mode)

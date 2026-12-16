@@ -1,8 +1,9 @@
-"""Engine sanity checks. python test_engine.py"""
+"""Engine sanity checks. Run with: python -m qtiming test"""
 import numpy as np
 import pandas as pd
 
-from engine import load_market, metrics, simulate
+from qtiming.data import load_market
+from qtiming.engine import metrics, simulate
 
 
 def synthetic():
@@ -61,6 +62,11 @@ def main():
     sp = load_market("sp500")
     assert (sp.loc["2015":"2020", "exec_src"] == "open").mean() > 0.99
     print("all engine checks passed")
+
+
+def test_engine():
+    """pytest entry point; `main` is what the CLI calls."""
+    main()
 
 
 if __name__ == "__main__":

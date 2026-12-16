@@ -1,9 +1,10 @@
 # Market data - downloaded from outside, so it is not kept in the repo
-# (regenerate with fetch_data.py, or synth_data.py offline)
-data/
+# (regenerate with: python -m qtiming data synth)
+# Anchored, so it does not also swallow the qtiming/data package.
+/data/
 
-# Backtest outputs
-results/
+# Backtest outputs (run directories)
+/results/
 
 # Python
 __pycache__/

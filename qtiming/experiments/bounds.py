@@ -14,23 +14,26 @@ using an oracle that can see the future.
 
 This deliberately uses future data as an upper-bound analysis. It is not a strategy.
 """
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-from engine import CASH_RATE, load_all, metrics, simulate
-from fetch_data import MARKETS
+from . import register
+from ..config import DEFAULT
+from ..data import load_all
+from ..engine import CASH_RATE, metrics, simulate
 
-OUT = Path(__file__).resolve().parent / "results"
-SEGMENTS = {"dev": ("2015-01-01", "2021-12-31"), "val": ("2022-01-01", None)}
+CFG = DEFAULT
+SEGMENTS = CFG.periods.segments
 AVOID_Q = (0.01, 0.02, 0.05, 0.10, 0.20)
 ACC = (0.55, 0.60, 0.65, 0.70, 0.80, 1.00)
 SEEDS = 10
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
+@register(
+    "bounds",
+    "Oracle upper bound: how accurately drawdowns must be called to reach +4pp.",
+)
+def main(run) -> None:
     data = load_all("auto")
     common_end = min(d.index[-1] for d in data.values())
     cash5 = (1 + CASH_RATE) ** (7 / 365) - 1
@@ -66,7 +69,7 @@ def main() -> None:
             print(f"  {key:10s} {seg} done", flush=True)
 
     res = pd.DataFrame(rows)
-    res.to_csv(OUT / "exp02_bounds.csv", index=False)
+    run.save(res, "exp02_bounds")
     pd.set_option("display.width", 250)
     pct = [c for c in res.columns if c not in ("market", "segment")]
     for seg in SEGMENTS:
@@ -79,6 +82,3 @@ def main() -> None:
         avg = g[pct].mean().round(1)
         print("mean:", avg.to_dict())
 
-
-if __name__ == "__main__":
-    main()

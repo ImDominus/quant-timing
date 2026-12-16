@@ -1,81 +1,32 @@
-"""Backtest engine for shifting allocation between equities and cash.
+"""Single-market backtest engine.
 
-Rules (section 10 of the handover document):
+What it models:
 - Signals are computed from data through day t's close and executed at day
   t+1's execution price (the open; for markets and years where the open cannot
   be trusted, it conservatively falls back to day t+1's close)
 - Share counts are held between rebalances, so weights drift with the market
 - Transaction cost of 0.1% one way, including the initial entry
 - Cash earns 3% a year, compounded on calendar days
-- No leverage: equity weight stays within 0-100%
+- Without leverage the equity weight stays within 0-100%
 - The equity curve starts at 1.0 on the close before entry, so the initial 1.0
   is included in the drawdown calculation
+
+Defaults come from `config.DEFAULT`; pass explicit arguments to override them.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from fetch_data import DATA_DIR, MARKETS
+from .config import DEFAULT, TRADING_DAYS
 
-CASH_RATE = 0.03
-BORROW_RATE = 0.05  # borrowing rate (assumption from section 6.5)
-COST = 0.001
-TRADING_DAYS = 252
-# Unreliable-open test: if the share of open==prev_close or open==close in a
-# year exceeds this, that whole year executes at the close instead.
-BAD_OPEN_RATIO = 0.2
+CASH_RATE = DEFAULT.costs.cash_rate
+BORROW_RATE = DEFAULT.costs.borrow_rate
+COST = DEFAULT.costs.one_way
 
 
-# ------------------------------------------------------------------- data
-def load_market(key: str, exec_mode: str = "auto") -> pd.DataFrame:
-    """OHLCV plus Exec (the price used to execute on day t) and exec_src.
-
-    exec_mode: "auto" uses the open where it can be trusted and the close
-    otherwise; "close" always uses the close.
-    """
-    df = pd.read_csv(DATA_DIR / f"{key}.csv", index_col=0, parse_dates=True)
-    df = df[df["Close"].notna() & (df["Close"] > 0)].copy()
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    df.loc[df["Volume"] <= 0, "Volume"] = np.nan
-
-    prev_close = df["Close"].shift(1)
-    yr = df.index.year
-    eq_prev = (df["Open"] == prev_close).groupby(yr).transform("mean")
-    eq_close = (df["Open"] == df["Close"]).groupby(yr).transform("mean")
-    bad_year = (eq_prev > BAD_OPEN_RATIO) | (eq_close > BAD_OPEN_RATIO)
-    bad_row = df["Open"].isna() | (df["Open"] <= 0)
-
-    use_open = (~bad_year) & (~bad_row)
-    if exec_mode == "close":
-        use_open[:] = False
-    df["Exec"] = np.where(use_open, df["Open"], df["Close"])
-    df["exec_src"] = np.where(use_open, "open", "close")
-    return df
-
-
-def load_all(exec_mode: str = "auto") -> dict[str, pd.DataFrame]:
-    return {k: load_market(k, exec_mode) for k in MARKETS}
-
-
-# ----------------------------------------------------------------- factors
-def vol_n(close: pd.Series, n: int = 20) -> pd.Series:
-    """Realized volatility over n days (stdev of daily log returns,
-    annualized). The value on day t uses data through day t's close only."""
-    lr = np.log(close).diff()
-    return lr.rolling(n, min_periods=n).std() * np.sqrt(TRADING_DAYS)
-
-
-def bb_width(close: pd.Series, n: int = 40, k: float = 2.0) -> pd.Series:
-    ma = close.rolling(n, min_periods=n).mean()
-    sd = close.rolling(n, min_periods=n).std()
-    return (2 * k * sd) / ma
-
-
-# --------------------------------------------------------------- simulator
 @dataclass
 class SimResult:
     equity: pd.Series      # includes the 1.0 on the day before entry
@@ -157,8 +108,8 @@ def simulate(df: pd.DataFrame, target: pd.Series, start: str, end: str,
                      traded_value / years if years > 0 else np.nan, n_trades)
 
 
-# ----------------------------------------------------------------- metrics
 def metrics(eq: pd.Series, cash_rate: float = CASH_RATE) -> dict:
+    """CAGR, max drawdown, Sharpe and Calmar for one equity curve."""
     years = (eq.index[-1] - eq.index[0]).days / 365.25
     cagr = eq.iloc[-1] ** (1 / years) - 1
     mdd = float((eq / eq.cummax() - 1).min())
@@ -172,7 +123,11 @@ def metrics(eq: pd.Series, cash_rate: float = CASH_RATE) -> dict:
 def combine_equal_weight(equities: dict[str, pd.Series]) -> pd.Series:
     """Combine per-market equity curves into a portfolio rebalanced to equal
     weights daily. Local-currency returns are used as is (no FX), and market
-    holidays count as a zero return."""
+    holidays count as a zero return.
+
+    This is an approximation: it compounds per-market curves rather than
+    running one account. `portfolio.simulate_portfolio` does the real thing.
+    """
     rets = pd.DataFrame({k: v.pct_change() for k, v in equities.items()})
     rets = rets.iloc[1:].fillna(0.0)
     port = (1 + rets.mean(axis=1)).cumprod()

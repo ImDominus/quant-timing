@@ -1,35 +1,17 @@
 """Download daily index bars (direct Yahoo chart API calls, no extra packages).
 
 A CSV that has already been downloaded is reused; only missing ones are fetched.
-  python fetch_data.py            # download only the markets that are missing
-  python fetch_data.py --refresh  # re-download everything
+  python -m qtiming data fetch            # download only the markets that are missing
+  python -m qtiming data fetch --refresh  # re-download everything
 """
-import argparse
 import json
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from pathlib import Path
-
 import pandas as pd
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
-
-# filename: (ticker, display name). A "naver:" prefix means Naver Finance,
-# everything else comes from Yahoo. Yahoo has no history for KOSPI200, and
-# Naver provides it from 2006-01-03 onwards.
-MARKETS = {
-    "kospi200": ("naver:KPI200", "KOSPI200"),
-    "sp500": ("^GSPC", "S&P500"),
-    "nikkei225": ("^N225", "Nikkei225"),
-    "hangseng": ("^HSI", "Hang Seng"),
-    "taiex": ("^TWII", "TAIEX"),
-    "nifty50": ("^NSEI", "Nifty50"),
-    "dax": ("^GDAXI", "DAX"),
-    "ftse100": ("^FTSE", "FTSE100"),
-    "asx200": ("^AXJO", "ASX200"),
-}
+from . import DATA_DIR, MARKETS
 
 START = datetime(1990, 1, 1, tzinfo=timezone.utc)  # pre-2000 is stored but not searched over
 UA = "Mozilla/5.0"
@@ -81,14 +63,11 @@ def fetch_one(ticker: str) -> pd.DataFrame:
     return df
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--refresh", action="store_true")
-    args = ap.parse_args()
+def main(refresh: bool = False) -> None:
     DATA_DIR.mkdir(exist_ok=True)
     for key, (ticker, name) in MARKETS.items():
         path = DATA_DIR / f"{key}.csv"
-        if path.exists() and not args.refresh:
+        if path.exists() and not refresh:
             print(f"[skip] {name}: {path.name} already present")
             continue
         for attempt in range(3):
@@ -103,7 +82,3 @@ def main() -> None:
         else:
             print(f"[FAIL] {name}")
         time.sleep(1.5)
-
-
-if __name__ == "__main__":
-    main()

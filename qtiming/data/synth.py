@@ -1,6 +1,6 @@
 """Synthetic index data generator - for running everything without a network.
 
-`fetch_data.py` calls the Naver and Yahoo APIs directly, so it is unusable offline.
+`data.fetch` calls the Naver and Yahoo APIs directly, so it is unusable offline.
 This module writes CSVs with the same schema (Date,Open,High,Low,Close,Volume) instead.
 The same seed produces the same data.
 
@@ -16,20 +16,19 @@ What it reproduces:
 This is not real market data. It exists to run the pipeline, the engine and the
 checks, not to interpret strategy returns.
 
-  python synth_data.py                 # generate only when data/ is empty
-  python synth_data.py --overwrite     # overwrite existing CSVs
-  python synth_data.py --seed 7        # a different seed
+  python -m qtiming data synth                 # generate only when data/ is empty
+  python -m qtiming data synth --overwrite     # overwrite existing CSVs
+  python -m qtiming data synth --seed 7        # a different seed
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from fetch_data import DATA_DIR, MARKETS
+from . import DATA_DIR, MARKETS
 
 END = "2026-11-30"
 
@@ -161,22 +160,16 @@ def generate(key: str, seed: int) -> pd.DataFrame:
     return df.round(2)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="generate synthetic index data offline")
-    ap.add_argument("--seed", type=int, default=20261216)
-    ap.add_argument("--overwrite", action="store_true", help="overwrite existing CSVs")
-    args = ap.parse_args()
+DEFAULT_SEED = 20261216
 
+
+def main(seed: int = DEFAULT_SEED, overwrite: bool = False) -> None:
     DATA_DIR.mkdir(exist_ok=True)
     for key, (_, name) in MARKETS.items():
         path = DATA_DIR / f"{key}.csv"
-        if path.exists() and not args.overwrite:
+        if path.exists() and not overwrite:
             print(f"[skip] {name}: {path.name} already present (use --overwrite to replace)")
             continue
-        df = generate(key, args.seed)
+        df = generate(key, seed)
         df.to_csv(path)
         print(f"[ok]   {name}: {len(df)} rows {df.index[0].date()} ~ {df.index[-1].date()}")
-
-
-if __name__ == "__main__":
-    main()

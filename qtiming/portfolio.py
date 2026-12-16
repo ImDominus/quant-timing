@@ -22,7 +22,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from engine import BORROW_RATE, CASH_RATE, COST
+from .engine import BORROW_RATE, CASH_RATE, COST
 
 
 @dataclass
@@ -178,3 +178,29 @@ def ctl_drawdown(levels: tuple, lookback: int = 252):
 
 def ctl_both(a, b):
     return lambda gi, eq, ctx: a(gi, eq, ctx) * b(gi, eq, ctx)
+
+
+# --------------------------------------------------- named control rules
+# Drawdown ladders: ((drawdown, scale), ...) with drawdown positive.
+DRAWDOWN_LEVELS = {
+    "dd_A": ((0.10, 0.5), (0.20, 0.25)),
+    "dd_B": ((0.15, 0.5), (0.25, 0.25)),
+    "dd_C": ((0.10, 0.75), (0.20, 0.5)),
+}
+
+
+def default_controls() -> dict:
+    """The control rules an experiment can select by name.
+
+    `None` means no control at all, which is the benchmark every other entry is
+    measured against.
+    """
+    c = {"none": None}
+    for win in (20, 60):
+        for tv in (0.12, 0.15, 0.20):
+            c[f"vol{win}_{int(tv * 100)}"] = ctl_voltarget(tv, win)
+    for k, lv in DRAWDOWN_LEVELS.items():
+        c[k] = ctl_drawdown(lv)
+    c["vol60_15+dd_B"] = ctl_both(ctl_voltarget(0.15, 60),
+                                  ctl_drawdown(DRAWDOWN_LEVELS["dd_B"]))
+    return c

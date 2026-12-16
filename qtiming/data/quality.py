@@ -1,24 +1,22 @@
 """Data quality check: open-price reliability, gaps and volume coverage, by
 market and period.
-Output: results/data_quality.csv
+Run with: python -m qtiming data check
 """
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-from fetch_data import DATA_DIR, MARKETS
-
-OUT = Path(__file__).resolve().parent / "results"
-
+from . import DATA_DIR, MARKETS
 
 def load(key: str) -> pd.DataFrame:
     df = pd.read_csv(DATA_DIR / f"{key}.csv", index_col=0, parse_dates=True)
     return df
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
+def main(run=None) -> pd.DataFrame:
+    """Build the per-market, per-year quality table and print a summary.
+
+    With a `runstore.Run`, the table is written into that run's directory.
+    """
     rows = []
     for key, (_, name) in MARKETS.items():
         df = load(key)
@@ -39,7 +37,8 @@ def main() -> None:
                 "max_abs_ret": round(float(r.loc[d.index].abs().max()), 3),
             })
     q = pd.DataFrame(rows)
-    q.to_csv(OUT / "data_quality.csv", index=False)
+    if run is not None:
+        run.save(q, "data_quality")
 
     # Per-market summary: years where the open looks unreliable
     # (open==close or open==prev_close in more than 20% of days)
@@ -57,7 +56,4 @@ def main() -> None:
                   .to_string(index=False))
         else:
             print("  years with a suspect open: none")
-
-
-if __name__ == "__main__":
-    main()
+    return q

@@ -16,16 +16,19 @@ limit (each market’s worst-offset drawdown) in the development period (2015-20
 the highest average excess CAGR, then report that candidate’s validation-period result.
 """
 import itertools
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from baseline import SEGMENTS, threshold
-from engine import combine_equal_weight, load_all, metrics, simulate, vol_n
+from . import register
+from ..config import DEFAULT
+from ..data import load_all
+from ..engine import combine_equal_weight, metrics, simulate
+from ..signals import threshold, vol_n
 
-OUT = Path(__file__).resolve().parent / "results"
-OFFSETS = range(5)
+CFG = DEFAULT
+SEGMENTS = CFG.periods.segments
+OFFSETS = range(len(CFG.offsets))
 RATES = (0.05, 0.035)
 MDD_LIMITS = (0.20, 0.25, 0.30, 0.40, 0.50)
 CONST_L = (1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0)
@@ -53,8 +56,12 @@ def target(close, hi, down, cfg):
     return pd.Series(w, close.index)
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
+@register(
+    "leverage",
+    "Per-market leverage grid: can drawdown be traded for CAGR?",
+    slow=True,
+)
+def main(run) -> None:
     data = load_all("auto")
     common_end = min(d.index[-1] for d in data.values())
     cfgs = list(configs())
@@ -100,7 +107,7 @@ def main() -> None:
 
     d = pd.DataFrame(rows)
     d["excess"] = d["cagr"] - d["index_cagr"]
-    d.to_csv(OUT / "exp04_by_market.csv", index=False)
+    run.save(d, "exp04_by_market")
 
     port = {k: metrics(combine_equal_weight(v)) for k, v in port_eq.items()}
     agg = {"avg_excess": ("excess", "mean"),
@@ -115,7 +122,7 @@ def main() -> None:
     s["port_excess"] = [port[(r.segment, r.borrow, r.strategy)]["cagr"]
                         - port[(r.segment, r.borrow, "index_100")]["cagr"] for r in s.itertuples()]
     s["port_mdd"] = [port[(r.segment, r.borrow, r.strategy)]["mdd"] for r in s.itertuples()]
-    s.to_csv(OUT / "exp04_summary.csv", index=False)
+    run.save(s, "exp04_summary")
     report(s)
 
 
@@ -165,6 +172,3 @@ def report(s: pd.DataFrame) -> None:
             lsuffix="_dev", rsuffix="_val")
         print((both * [100, 100, 100, 100, 100, 1, 1, 100, 100, 100]).round(2).to_string())
 
-
-if __name__ == "__main__":
-    main()

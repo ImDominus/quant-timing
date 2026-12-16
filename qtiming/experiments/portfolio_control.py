@@ -19,36 +19,21 @@ Periods
   val    2022-2026.11 : reporting only
 """
 import time
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from baseline import threshold
-from engine import load_all, metrics, vol_n
-from portfolio import (align, build_panel, ctl_both, ctl_drawdown, ctl_voltarget,
-                       make_ctx, simulate_portfolio)
+from . import register
+from ..config import DEFAULT
+from ..data import load_all
+from ..engine import metrics
+from ..portfolio import align, build_panel, default_controls, make_ctx, simulate_portfolio
+from ..signals import threshold, vol_n
 
-OUT = Path(__file__).resolve().parent / "results"
-SEGS = {"stress": ("2008-01-01", "2014-12-31"), "dev": ("2015-01-01", "2021-12-31"),
-        "val": ("2022-01-01", None)}
-OFFSETS = range(5)
+CFG = DEFAULT
+SEGS = CFG.periods.segments_with_stress
+OFFSETS = range(len(CFG.offsets))
 MDD_LIMITS = (0.20, 0.25, 0.30, 0.35, 0.40)
-
-DD = {"dd_A": ((0.10, 0.5), (0.20, 0.25)),
-      "dd_B": ((0.15, 0.5), (0.25, 0.25)),
-      "dd_C": ((0.10, 0.75), (0.20, 0.5))}
-
-
-def controls():
-    c = {"none": None}
-    for win in (20, 60):
-        for tv in (0.12, 0.15, 0.20):
-            c[f"vol{win}_{int(tv*100)}"] = ctl_voltarget(tv, win)
-    for k, lv in DD.items():
-        c[k] = ctl_drawdown(lv)
-    c["vol60_15+dd_B"] = ctl_both(ctl_voltarget(0.15, 60), ctl_drawdown(DD["dd_B"]))
-    return c
 
 
 def market_rules(data):
@@ -70,14 +55,18 @@ def market_rules(data):
     return rules
 
 
-def main() -> None:
-    OUT.mkdir(exist_ok=True)
+@register(
+    "portfolio-control",
+    "Combined single-account portfolio with portfolio-level drawdown control.",
+    slow=True,
+)
+def main(run) -> None:
     data = load_all("auto")
     panel = build_panel(data)
     ctx = make_ctx(panel)
     common_end = min(d.index[-1] for d in data.values())
     rules = {k: align(panel, v) for k, v in market_rules(data).items()}
-    ctls = controls()
+    ctls = default_controls()
     jobs = [("idx", "none")] + [(r, c) for r in rules if r != "idx" for c in ctls]
     print(f"{len(jobs)} combinations x {len(SEGS)} periods x {len(OFFSETS)} offsets", flush=True)
 
@@ -98,7 +87,7 @@ def main() -> None:
     d = pd.DataFrame(rows)
     bench = d[(d.rule == "idx")].set_index(["segment", "offset"])["cagr"]
     d["excess"] = d["cagr"] - [bench[(s, o)] for s, o in zip(d.segment, d.offset)]
-    d.to_csv(OUT / "exp05_runs.csv", index=False)
+    run.save(d, "exp05_runs")
 
     s = (d.groupby(["rule", "control", "segment"])
          .agg(cagr=("cagr", "mean"), excess=("excess", "mean"), excess_min=("excess", "min"),
@@ -110,7 +99,7 @@ def main() -> None:
                       values=["excess", "excess_min", "mdd_worst", "sharpe", "gross", "cagr", "turnover"])
     w.columns = [f"{a}_{b}" for a, b in w.columns]
     w = w.reset_index()
-    w.to_csv(OUT / "exp05_summary.csv", index=False)
+    run.save(w, "exp05_summary")
     report(w)
 
 
@@ -157,6 +146,3 @@ def report(w: pd.DataFrame) -> None:
                     "gross_dev": round(p.gross_dev * 100, 0)})
     print(pd.DataFrame(out).to_string(index=False))
 
-
-if __name__ == "__main__":
-    main()

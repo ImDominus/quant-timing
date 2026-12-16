@@ -1,40 +1,62 @@
 # quant-timing
 
-A system for backtesting strategies that dynamically shift allocation between
-equity indices and cash. It pulls daily bars for nine indices, checks their
-quality, runs them through a simulator that models execution, costs and
-interest, and searches parameter grids split into development and validation
-periods.
+A backtest platform for strategies that dynamically shift allocation between
+equity indices and cash. It generates or downloads daily bars for nine indices,
+checks their quality, runs them through simulators that model execution, costs
+and interest, and searches parameter grids split into development and
+validation periods. Every run records how it was produced.
 
 ## Install and run
 
 ```
 pip install -r requirements.txt
 
-python synth_data.py     # prepare data (offline) - or fetch_data.py (needs internet)
-python check_data.py     # data quality check -> results/data_quality.csv
-python test_engine.py    # engine checks
-python baseline.py       # baseline strategy -> results/baseline_*.csv
+python -m qtiming data synth     # prepare data offline (or: data fetch, needs internet)
+python -m qtiming data check     # data quality report
+python -m qtiming test           # engine and portfolio checks
+python -m qtiming list           # what can be run
+python -m qtiming run baseline   # the baseline strategy
 ```
 
-`baseline.py` takes about 10 seconds end to end. `exp03` through `exp05` are
-grid searches and take considerably longer.
+`baseline` takes about 10 seconds. `overlay`, `leverage` and
+`portfolio-control` are grid searches and take one to two minutes each; `list`
+marks them as slow.
 
 ## Layout
 
-| File | Role |
+```
+qtiming/
+  config.py       every number that defines how a backtest is run
+  signals.py      signal construction and thresholding
+  engine.py       single-market simulator and performance metrics
+  portfolio.py    combined multi-market simulator, control rules injected as functions
+  runstore.py     run directories and their manifests
+  cli.py          the command line, driven by the registry
+  data/           market data: fetch (online), synth (offline), quality, loading
+  experiments/    named studies, registered so the CLI can find them
+tests/            checks that run against the data on disk
+```
+
+| Experiment | What it asks |
 |---|---|
-| `fetch_data.py` | Downloads daily bars for nine indices. **Requires internet.** Skips files that already exist; use `--refresh` to re-download everything |
-| `synth_data.py` | Generates synthetic data with the same schema **without internet**. Seeded, so runs are reproducible |
-| `check_data.py` | Checks open-price reliability, gaps and volume coverage -> `results/data_quality.csv` |
-| `engine.py` | Single-market simulator and performance metrics |
-| `portfolio.py` | Combined simulator running all nine markets in one account. Control logic is injected as a function |
-| `baseline.py` | Baseline strategy on 20-day volatility and 40-day Bollinger width. `--exec close` for a robustness check |
-| `exp02_bounds.py` | Oracle upper bound: how accurately you would have to call drawdowns to reach +4pp without leverage |
-| `exp03_overlay.py` | Grid over base weights 50-100% with trend filters layered on (no leverage) |
-| `exp04_leverage.py` | Per-market leverage grid. Its combined figures are an approximation and are superseded by `exp05` |
-| `exp05_portfolio_control.py` | Portfolio-level drawdown control grid across three periods: stress (2008-14), dev and val |
-| `test_engine.py` / `test_portfolio.py` | Checks for the engine and the combined simulator |
+| `baseline` | Does raising the equity weight in high-volatility regimes beat the index? 20-day volatility and 40-day Bollinger width, `--exec close` for a robustness check |
+| `bounds` | Oracle upper bound: how accurately would drawdowns have to be called to reach +4pp without leverage? |
+| `overlay` | Grid over base weights 50-100% with trend filters layered on, still without leverage |
+| `leverage` | Per-market leverage grid. Its combined figures are an approximation, superseded by `portfolio-control` |
+| `portfolio-control` | One account across all nine markets, with portfolio-level drawdown control, across stress (2008-14), dev and val |
+
+Adding an experiment means writing one module under `qtiming/experiments/` and
+decorating its entry point with `@register`. Nothing else changes: the CLI
+lists it, parses its options and gives it a run directory.
+
+## Runs and reproducibility
+
+Each run writes `results/<experiment>/<timestamp>/` holding its CSVs and a
+`manifest.json` with the parameters, the full configuration, the git commit and
+whether the tree was dirty, and the Python, numpy and pandas versions. A
+`LATEST` file in the parent points at the most recent one. A result you cannot
+trace back to a commit and a config is not reproducible, and this is the
+cheapest way to keep that honest.
 
 `data/` and `results/` are regenerable and are not tracked.
 
@@ -49,22 +71,22 @@ grid searches and take considerably longer.
 
 ## Data
 
-### Offline (`synth_data.py`)
+### Offline (`qtiming/data/synth.py`)
 
 Log returns come from GARCH(1,1) with Student-t innovations plus jumps, and
 OHLCV is constructed from them. The generator is **calibrated to the stylized
 facts of the real indices (2000-2026)**: the targets are annualized volatility
 of 0.156-0.242 and daily log-return kurtosis of 4.9-15.3, and each market's
-parameters and target are recorded in the `PARAMS` comments in `synth_data.py`.
+parameters and target are recorded in the `PARAMS` comments in `data/synth.py`.
 
 It also reproduces the defects documented below - unreliable opens, missing
-volume, different start dates per market - so `check_data.py` and the engine's
+volume, different start dates per market - so `data/quality.py` and the engine's
 close-execution fallback both exercise their real code paths.
 
 **This is not real market data.** It exists to run the pipeline, the engine and
 the checks; strategy returns computed on it are not meaningful.
 
-### Online (`fetch_data.py`) - limitations found when collecting
+### Online (`qtiming/data/fetch.py`) - limitations found when collecting
 
 - KOSPI200: Naver Finance, **starting 2006-01-03**. Yahoo has no history for it, which is why threshold fitting uses 2006-2014
 - The other eight: direct calls to the Yahoo chart API. yfinance 0.2.57 hits rate limits and is not used
@@ -76,7 +98,7 @@ the checks; strategy returns computed on it are not meaningful.
 
 ## Known issues
 
-**The last assertion in `test_portfolio.py` fails on synthetic data.**
+**The last assertion in `tests/test_portfolio.py` fails on synthetic data.**
 
 Two of the three assertions (`lo=1.2`, `lo=0.6`) have an error of **exactly
 zero** on both real and synthetic data. The remaining one does not:
@@ -95,7 +117,7 @@ cost rate, not a constant tuned to one dataset.
 **Results are not identical across pandas versions.**
 
 `requirements.txt` allows `pandas>=2.2`, but pandas 3.0 removed the implicit
-`fill_method="pad"` from `Series.pct_change()`. `check_data.py` calls it on raw
+`fill_method="pad"` from `Series.pct_change()`. `data/quality.py` calls it on raw
 closes, which contain gaps, so `max_abs_ret` changes for any market-year with a
 missing close: on pandas 2.2.2 a gap produces one large multi-day return, while
 on pandas 3.1.2 it is NaN and drops out. Measured across the nine markets,
@@ -113,4 +135,4 @@ MIT. All code in this repository was written by me; no third-party code is
 vendored in. The market data under `data/` was downloaded from Naver and
 Yahoo, which does not grant redistribution rights, so it is not included here
 (see `.gitignore`). To run without it, generate synthetic data with
-`synth_data.py`.
+`python -m qtiming data synth`.

@@ -2,8 +2,10 @@
 import numpy as np
 import pandas as pd
 
-from engine import load_market, simulate, vol_n
-from portfolio import align, build_panel, ctl_drawdown, make_ctx, simulate_portfolio
+from qtiming.data import load_market
+from qtiming.engine import simulate
+from qtiming.portfolio import align, build_panel, ctl_drawdown, make_ctx, simulate_portfolio
+from qtiming.signals import vol_n
 
 
 def main():
@@ -39,6 +41,11 @@ def main():
     p0 = panel.dates.searchsorted(pd.Timestamp("2015-01-01")) - 1
     assert all(n == gi - p0 + 1 for gi, n in seen), "the control function must only see equity through day t"
     print("all portfolio checks passed")
+
+
+def test_portfolio():
+    """pytest entry point; `main` is what the CLI calls."""
+    main()
 
 
 if __name__ == "__main__":
