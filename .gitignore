@@ -1,0 +1,19 @@
+# 시장 데이터 — 외부에서 내려받는 것이라 레포에 두지 않는다 (fetch_data.py 로 재생성)
+data/
+
+# 백테스트 산출물
+results/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
