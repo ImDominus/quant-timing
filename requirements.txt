@@ -1,3 +1,4 @@
-# numpy 1.26.4 / pandas 2.2.2 에서 개발했고, numpy 2.5.5 / pandas 3.1.2 에서도 전 구간 동작을 확인했다.
+# Developed on numpy 1.26.4 / pandas 2.2.2; the whole pipeline was also
+# verified on numpy 2.5.5 / pandas 3.1.2.
 numpy>=1.26
 pandas>=2.2

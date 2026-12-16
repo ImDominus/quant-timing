@@ -1,91 +1,101 @@
 # quant-timing
 
-주가지수와 현금의 비중을 동적으로 조절하는 전략을 백테스트하는 시스템이다.
-9개 지수 일봉을 받아 품질을 점검하고, 체결·비용·이자를 모델링한 시뮬레이터로 돌리고,
-파라미터 그리드를 개발/검증 구간으로 나눠 탐색한다.
+A system for backtesting strategies that dynamically shift allocation between
+equity indices and cash. It pulls daily bars for nine indices, checks their
+quality, runs them through a simulator that models execution, costs and
+interest, and searches parameter grids split into development and validation
+periods.
 
-## 설치와 실행
+## Install and run
 
 ```
 pip install -r requirements.txt
 
-python synth_data.py     # 데이터 준비 (오프라인) — 또는 fetch_data.py (인터넷 필요)
-python check_data.py     # 데이터 품질 점검 → results/data_quality.csv
-python test_engine.py    # 엔진 검증
-python baseline.py       # 기준 전략 → results/baseline_*.csv
+python synth_data.py     # prepare data (offline) - or fetch_data.py (needs internet)
+python check_data.py     # data quality check -> results/data_quality.csv
+python test_engine.py    # engine checks
+python baseline.py       # baseline strategy -> results/baseline_*.csv
 ```
 
-`baseline.py` 전체가 약 10초 걸린다. `exp03`~`exp05` 는 그리드라 훨씬 오래 걸린다.
+`baseline.py` takes about 10 seconds end to end. `exp03` through `exp05` are
+grid searches and take considerably longer.
 
-## 구성
+## Layout
 
-| 파일 | 역할 |
+| File | Role |
 |---|---|
-| `fetch_data.py` | 9개 지수 일봉 수집. **인터넷이 필요하다.** 이미 있는 파일은 건너뛰고, 전부 다시 받을 때는 `--refresh` |
-| `synth_data.py` | **인터넷 없이** 같은 스키마의 합성 데이터 생성. 시드 고정 → 재현 가능 |
-| `check_data.py` | 시가 신뢰성·결측·거래량 커버리지 점검 → `results/data_quality.csv` |
-| `engine.py` | 단일 시장 시뮬레이터와 성과지표 |
-| `portfolio.py` | 9개 시장 단일 계좌 통합 시뮬레이터. 제어 함수를 주입하는 구조 |
-| `baseline.py` | 변동성20·BB40 기준 전략. 강건성 점검용 `--exec close` 옵션 |
-| `exp02_bounds.py` | 오라클 상한: 무차입으로 +4%p 를 내려면 하락을 얼마나 맞혀야 하는지 |
-| `exp03_overlay.py` | 기본 비중 50~100% 에 추세 필터를 붙인 그리드 (무차입) |
-| `exp04_leverage.py` | 시장별 레버리지 그리드. 통합 수치는 근사치이고 `exp05` 로 대체된다 |
-| `exp05_portfolio_control.py` | 통합 포트폴리오 MDD 제어 그리드. stress(2008~14), dev, val 세 구간 |
-| `test_engine.py` / `test_portfolio.py` | 엔진·통합 시뮬레이터 검증 |
+| `fetch_data.py` | Downloads daily bars for nine indices. **Requires internet.** Skips files that already exist; use `--refresh` to re-download everything |
+| `synth_data.py` | Generates synthetic data with the same schema **without internet**. Seeded, so runs are reproducible |
+| `check_data.py` | Checks open-price reliability, gaps and volume coverage -> `results/data_quality.csv` |
+| `engine.py` | Single-market simulator and performance metrics |
+| `portfolio.py` | Combined simulator running all nine markets in one account. Control logic is injected as a function |
+| `baseline.py` | Baseline strategy on 20-day volatility and 40-day Bollinger width. `--exec close` for a robustness check |
+| `exp02_bounds.py` | Oracle upper bound: how accurately you would have to call drawdowns to reach +4pp without leverage |
+| `exp03_overlay.py` | Grid over base weights 50-100% with trend filters layered on (no leverage) |
+| `exp04_leverage.py` | Per-market leverage grid. Its combined figures are an approximation and are superseded by `exp05` |
+| `exp05_portfolio_control.py` | Portfolio-level drawdown control grid across three periods: stress (2008-14), dev and val |
+| `test_engine.py` / `test_portfolio.py` | Checks for the engine and the combined simulator |
 
-`data/` 와 `results/` 는 재생성 가능해서 추적하지 않는다.
+`data/` and `results/` are regenerable and are not tracked.
 
-## 시뮬레이터가 모델링하는 것
+## What the simulator models
 
-- 신호는 t일 종가까지의 데이터로 계산하고 **t+1일에 체결**한다 (룩어헤드 차단)
-- 체결가는 시가. **시가를 믿을 수 없는 시장·연도는 t+1일 종가로 보수적 대체**한다
-- 리밸런싱 사이에는 주식 **수량을 유지**하므로 비중이 시장 움직임대로 표류한다 (실제 계좌와 동일)
-- 거래비용 편도 0.1%, 초기 진입 비용 포함
-- 현금 연 3%, 차입 연 5%, 달력일 기준 복리
-- 차입 허용 시 하락하면 실제 레버리지가 목표를 넘어가고, 자산이 0 이하가 되면 파산 처리한다
+- Signals are computed from data through day t's close and **executed on day t+1** (no look-ahead)
+- Execution is at the open. **For markets and years where the open cannot be trusted, it falls back to the day t+1 close**, which is the conservative choice
+- Share counts are **held constant between rebalances**, so weights drift with the market, as they would in a real account
+- Transaction cost of 0.1% one way, including the initial entry
+- Cash earns 3% a year, borrowing costs 5% a year, both compounded on calendar days
+- When borrowing is allowed, a drawdown pushes realized leverage above target, and the account is marked bankrupt once equity reaches zero
 
-## 데이터
+## Data
 
-### 오프라인 (`synth_data.py`)
+### Offline (`synth_data.py`)
 
-GARCH(1,1) + Student-t + 점프로 로그수익률을 만들고 거기서 OHLCV 를 구성한다.
-**실제 지수(2000~2026)의 양식화된 사실에 맞춰 보정**했다 — 목표는 연율 변동성 0.156~0.242,
-일간 로그수익률 첨도 4.9~15.3 이고, 파라미터와 목표치는 `synth_data.py` 의 `PARAMS` 주석에 적어뒀다.
-아래 실데이터의 결함(시가 불량, 거래량 결측, 시장별 시작일 차이)도 같이 재현하므로
-`check_data.py` 와 엔진의 종가 체결 대체 경로가 그대로 동작한다.
+Log returns come from GARCH(1,1) with Student-t innovations plus jumps, and
+OHLCV is constructed from them. The generator is **calibrated to the stylized
+facts of the real indices (2000-2026)**: the targets are annualized volatility
+of 0.156-0.242 and daily log-return kurtosis of 4.9-15.3, and each market's
+parameters and target are recorded in the `PARAMS` comments in `synth_data.py`.
 
-**실제 시세가 아니다.** 파이프라인·엔진·검증을 돌리기 위한 것이고, 전략 수익률을 해석하는 용도가 아니다.
+It also reproduces the defects documented below - unreliable opens, missing
+volume, different start dates per market - so `check_data.py` and the engine's
+close-execution fallback both exercise their real code paths.
 
-### 온라인 (`fetch_data.py`) — 수집 당시 확인한 한계
+**This is not real market data.** It exists to run the pipeline, the engine and
+the checks; strategy returns computed on it are not meaningful.
 
-- KOSPI200: 네이버 증권, **2006-01-03부터**. Yahoo 에는 이력이 없어 임계값 학습을 2006~2014년으로 잡았다
-- 나머지 8개: Yahoo chart API 직접 호출. yfinance 0.2.57 은 속도 제한에 걸려 쓰지 않는다
-- Nifty50 은 2007-09부터
-- **시가 불량**: FTSE100(거의 전 기간), ASX200(2012년~ 대부분), S&P500(2000~2005)은 시가가 전일 종가와 같다.
-  그해 시가=전일종가 또는 시가=종가 비율이 20% 를 넘으면 그해는 **익일 종가 체결**로 대체한다
-- **거래량 결측**: ASX200 은 대부분 비어 있고, 니케이·항셍·대만은 2000~2001(2002), 인도는 2007~2012 가 비어 있다
-- **KOSPI200 2026년**: 2026-06-22 에 1477 고점, 11-25 에 724 (-51%). 일간 ±10~20% 움직임도 여러 번.
-  검증 구간 최악 MDD 가 이 구간에서 나온다. 원자료는 KRX 와 대조할 것
-- 가격지수 기준이며 배당·환율·세금·ETF 추적오차는 반영하지 않았다.
-  통합 포트폴리오는 로컬통화 기준 일별 동일가중이다
+### Online (`fetch_data.py`) - limitations found when collecting
 
-## 알려진 문제
+- KOSPI200: Naver Finance, **starting 2006-01-03**. Yahoo has no history for it, which is why threshold fitting uses 2006-2014
+- The other eight: direct calls to the Yahoo chart API. yfinance 0.2.57 hits rate limits and is not used
+- Nifty50 starts in 2007-09
+- **Unreliable opens**: FTSE100 (nearly the whole span), ASX200 (most years from 2012) and S&P500 (2000-2005) report an open equal to the previous close. When the share of open==prev_close or open==close exceeds 20% in a year, that year **falls back to next-day close execution**
+- **Missing volume**: ASX200 is mostly empty; Nikkei, Hang Seng and Taiwan are empty for 2000-2001 (2002); India for 2007-2012
+- **KOSPI200 in 2026**: a high of 1477 on 2026-06-22 and 724 on 11-25, a 51% fall, with several daily moves of 10-20%. The worst validation-period drawdown comes from this stretch. Cross-check the raw series against KRX
+- These are price indices. Dividends, currency, taxes and ETF tracking error are not modeled. The combined portfolio is equally weighted daily in local currency
 
-**`test_portfolio.py` 의 마지막 단언이 합성 데이터에서 실패한다.**
+## Known issues
 
-세 단언 중 둘(`lo=1.2`, `lo=0.6`)은 실데이터·합성 양쪽에서 오차가 **정확히 0** 이다. 문제는 나머지다:
+**The last assertion in `test_portfolio.py` fails on synthetic data.**
 
-| 단언 | 실데이터 | 합성 데이터 | 허용치 |
+Two of the three assertions (`lo=1.2`, `lo=0.6`) have an error of **exactly
+zero** on both real and synthetic data. The remaining one does not:
+
+| Assertion | Real data | Synthetic | Tolerance |
 |---|---|---|---|
-| 단일 vs 통합 (lo=1.0) | 2.97e-5 | 1.85e-5 | 1e-4 |
-| **2시장 vs 1시장** | **7.68e-5** | **1.20e-4** | **1e-4** |
+| single vs combined (lo=1.0) | 2.97e-5 | 1.85e-5 | 1e-4 |
+| **two markets vs one** | **7.68e-5** | **1.20e-4** | **1e-4** |
 
-시장별로 순차 체결하기 때문에 뒤 시장의 목표 비중이 앞 시장의 거래비용만큼 작아지는 artifact 다.
-허용치 `1e-4` 는 **S&P500 실데이터 하나에 맞춰 잡은 값이고 여유가 23% 뿐**이라,
-거래가 조금만 늘어도 넘어간다. 데이터에 맞춘 상수가 아니라 비용률에서 유도한 상한이어야 한다.
+This is an artifact of executing markets sequentially: the later market's
+target weight is reduced by the earlier market's transaction cost. The `1e-4`
+tolerance was **fitted to one S&P500 dataset and has only 23% headroom**, so a
+modest increase in turnover breaks it. It should be a bound derived from the
+cost rate, not a constant tuned to one dataset.
 
-## 라이선스
+## License
 
-MIT. 이 저장소의 코드는 전부 직접 작성한 것이고, 제3자 코드를 가져다 쓴 곳은 없다.
-시세 데이터(`data/`)는 네이버·야후에서 받아온 것이라 재배포 권리가 없어 저장소에 포함하지 않는다
-(`.gitignore`). 데이터 없이 돌려보려면 `synth_data.py` 로 합성 데이터를 만들면 된다.
+MIT. All code in this repository was written by me; no third-party code is
+vendored in. The market data under `data/` was downloaded from Naver and
+Yahoo, which does not grant redistribution rights, so it is not included here
+(see `.gitignore`). To run without it, generate synthetic data with
+`synth_data.py`.
