@@ -65,67 +65,97 @@ cheapest way to keep that honest.
 What exists today is the spine: data in, a simulator that models execution and
 financing honestly, grid searches split into development and validation, and a
 run directory that records how each result was produced. The parts below are
-deliberately not built yet. Each one names the bar that decides when it is
-done, because a backtest that cannot be checked against something is just a
-number.
+deliberately not built yet.
 
-**1. A dashboard you can actually look at.** Results are CSVs and console
-tables right now, which is the wrong shape for reading equity curves. A
-localhost page serving a run directory: equity, drawdown and exposure per
-market and for the combined portfolio, plus a side-by-side comparison of two
-runs.
-*Done when* any run directory opens in a browser and renders those three
-series for all nine markets and the portfolio, and two runs can be diffed in
-one view.
+The thread running through them is that the accounting is the load-bearing
+part of this repository, and the fastest way to find where it is wrong is to
+feed it instruments whose conventions disagree with the ones it was written
+for. Each item names the bar that decides when it is done, because a backtest
+that cannot be checked against something is just a number.
 
-**2. Parity with a trusted reference.** The engine's correctness currently
-rests on its own unit checks. `vectorbt` and `backtrader` model the same
-mechanics and are the obvious things to check against, subject to whether the
-package mirror in the target environment carries them.
-*Done when* for a fixed signal and cost model the engine's trade list and
-equity curve match a reference engine on all nine markets within a stated
-tolerance, and every remaining difference is explained rather than tolerated.
+**1. A profile of the data before any strategy touches it.** `qtiming data
+check` reports a fixed set of columns. What is missing is a profile that
+characterises each series on its own terms - calendar coverage, gaps, stale
+prints, volume dropouts, distributional breaks - so that a defect is caught
+before a backtest launders it into a return. The untrusted opens in the FTSE
+100, the ASX 200 and the early S&P 500 were found by hand; that should not
+have been necessary.
+*Done when* the profiler flags every defect the synthetic generator is seeded
+with, and the three untrusted-open cases in the real data, without being told
+where to look.
 
-**3. Determinism and no-look-ahead as properties, not examples.** The existing
+**2. Instruments the engine was not written for.** Uploads have to be openly
+licensed and the target environment has no network, so bonds and crypto have
+to be generated rather than downloaded. Neither is a relabelled equity series:
+a bond's price follows a term structure and most of its return arrives as
+coupons, and a crypto series never closes.
+*Done when* the generator produces a bond from a simulated curve with coupon
+dates and accrued interest, and a 24/7 series with its own tail behaviour,
+each reproducing stated targets for the statistics that define it.
+
+**3. One accounting core that survives them.** This is the centre of the work,
+and three concrete defects are already visible in the current code.
+`portfolio.build_panel` builds its calendar from the union of the markets'
+trading days, so adding a 24/7 instrument turns the panel's rows from trading
+days into calendar days and silently changes what `rebal_every` counts:
+`config.py` documents it as trading days between signal refreshes, and with a
+24/7 instrument in the panel it is no longer counting those. The
+no-look-ahead argument in that module's docstring rests on day t's US close
+preceding day t+1's Asian open, which is not true of an instrument that never
+closes. And a position is valued at `shares * close` with no cash-flow term,
+so a coupon-paying instrument is not approximated, it is wrong.
+*Done when* a panel that mixes a 24/7 instrument with exchange-traded ones
+reproduces the equity-only results exactly once the 24/7 instrument is given
+zero weight, a rebalance interval means the same elapsed market time in both
+panels, and a bond's total return matches an independent coupon-accrual
+calculation.
+
+**4. Execution, instead of assuming a fill.** `simulate` goes from a target
+weight to filled shares in a single step, at one execution price, with a flat
+cost. There is no order, no book, no partial fill, no rejection and no queue
+position, which means every result so far assumes the trade happened.
+*Done when* the execution layer reproduces the current engine's numbers
+exactly under an idealised immediate-fill model, and under a realistic one
+reports fill rate, slippage against the arrival price and unfilled quantity
+per rebalance.
+
+**5. Determinism and no-look-ahead as properties, not examples.** The existing
 checks assert specific cases. The pandas finding under Known issues shows how
-quietly a dependency can move a number.
+quietly a dependency can move a number, and item 3 shows that the look-ahead
+argument is currently an argument about calendars rather than a test.
 *Done when* identical inputs give byte-identical outputs across the supported
-numpy and pandas range, and a randomized test asserts that perturbing data
-after day t never changes any output on or before day t.
+numpy and pandas range, and a randomised test asserts that perturbing data
+after day t never changes any output on or before day t, including for an
+instrument that never closes.
 
-**4. One strategy registry.** The target-weight builders still live inside the
-experiments that use them (`overlay`, `leverage`, `portfolio_control`), behind
-three different signatures. Signals, controls and experiments are already
-registered by name; strategies are the piece that is missing.
-*Done when* strategies are listed and selected by name, and the grid searches
-are expressed as a strategy name plus parameters.
+**6. Parity with a trusted reference.** The engine's correctness rests on its
+own unit checks. `vectorbt` and `backtrader` model the same mechanics and are
+the obvious things to check against, subject to whether the package mirror in
+the target environment carries them.
+*Done when* for a fixed signal and cost model the engine's trade list and
+equity curve match a reference engine within a stated tolerance, and every
+remaining difference is explained rather than tolerated.
 
-**5. Walk-forward selection.** Candidates are chosen on one fixed development
-window, which is a single draw. Rolling re-selection would make the reported
-validation figure genuinely out of sample.
-*Done when* selection runs on a rolling window and the reported result is
-assembled only from periods that were out of sample at the time of selection.
+**7. A replay you can watch.** Results are CSVs and console tables, which is
+the wrong shape for reading an equity curve and the wrong shape entirely for
+reading an order book. A localhost page serving a run directory: equity,
+drawdown and exposure per instrument and for the combined account, and a
+replay of a rebalance showing the orders it produced and how they filled.
+*Done when* any run directory opens in a browser and renders those series for
+every instrument and the combined account, two runs can be diffed in one view,
+and a rebalance can be replayed order by order.
 
-**6. Parallel grid search.** The grids take one to two minutes each on one
-core and will not stay that small.
-*Done when* the slowest grid runs inside a stated wall-clock budget on four
-cores, with a measured speedup and results identical to the serial run.
-
-**7. A tolerance derived from the cost model.** See Known issues: the `1e-4` in
+**8. A tolerance derived from the cost model.** See Known issues: the `1e-4` in
 `tests/test_portfolio.py` was fitted to one dataset and has 23% headroom.
-*Done when* the bound follows from the cost rate and the number of markets,
-holds on both real and synthetic data, and still fails when the
+*Done when* the bound follows from the cost rate and the number of
+instruments, holds on both real and synthetic data, and still fails when the
 sequential-execution artifact is genuinely wrong.
 
-**8. A cross-section, not just indices.** The natural extension is single-stock
-multi-factor work: value, momentum and quality over a survivorship-free
-universe with a conservative disclosure lag. Offline, that means extending the
-synthetic generator from nine independent series to a correlated cross-section
-with real factor structure, which is the harder half of the problem.
-*Done when* the generator produces a cross-section whose factor premia and
-correlation structure match stated targets, point-in-time correctness is
-tested, and the factor pipeline reports on the same dev/val split as the index
-work.
+Behind these, and deliberately not competing with them: strategies are still
+defined inside the experiments that use them and should be registered by name
+the way signals and controls already are; selection still runs on one fixed
+development window rather than rolling; and the grid searches are still
+serial, which will stop being acceptable once the instrument set grows.
 
 ## What the simulator models
 
